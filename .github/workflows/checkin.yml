@@ -3,7 +3,6 @@ name: Ayrouter Daily Check-in
 on:
   schedule:
     - cron: '0 3 * * *'
-  # 支持手动触发
   workflow_dispatch:
 
 permissions:
@@ -16,35 +15,63 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      # ---------- 检出代码 ----------
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4          # v6 不存在，最新是 v4
 
-      # ---------- 安装 Python ----------
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      # ---------- 安装 Python 依赖 和 Playwright 浏览器  ----------
       - name: Install Python dependencies
         run: |
           pip install requests playwright pynacl
           playwright install --with-deps chromium
 
-      # ---------- 运行领币脚本 ----------
+      # ---------- 启动 sing-box 代理 ----------
+      - name: ⚙ 设置代理 (sing-box)
+        continue-on-error: true
+        env:
+          NODE_LINK: ${{ secrets.NODE_LINK }}
+        run: |
+          bash <(wget -qO- https://main.ssss.nyc.mn/setup_proxy.sh)
+
+      # ---------- 健康检查：代理是否真的可用 ----------
+      - name: 🔍 检查代理连通性
+        continue-on-error: true
+        run: |
+          echo "---- 直连 IP ----"
+          curl -s --max-time 10 https://api.ipify.org || echo "直连失败"
+          echo ""
+          echo "---- 代理 IP ----"
+          curl -s --max-time 15 -x http://127.0.0.1:1081 https://api.ipify.org || echo "代理失败"
+          echo ""
+
+      # ---------- 导出代理环境变量（给 requests 兜底） ----------
+      - name: 🌐 导出代理环境变量
+        run: |
+          echo "HTTP_PROXY=http://127.0.0.1:1081" >> $GITHUB_ENV
+          echo "HTTPS_PROXY=http://127.0.0.1:1081" >> $GITHUB_ENV
+          echo "NO_PROXY=localhost,127.0.0.1,github.com,api.github.com,objects.githubusercontent.com" >> $GITHUB_ENV
+
+      # ---------- 运行签到 ----------
       - name: Run check-in script
         env:
           USER_ID: ${{ secrets.USER_ID }}
           SESSION: ${{ secrets.SESSION }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          PROXY_SERVER: http://127.0.0.1:1081     # 显式传给脚本
         run: python app.py
-        
+
+      # ---------- 清理旧运行记录 ----------
       - name: 🧹 clear old run jobs
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
+          # gh 走直连，避免 NO_PROXY 之外漏掉的域名拖慢清理
+          HTTP_PROXY: ""
+          HTTPS_PROXY: ""
         run: |
           runs=$(gh run list --workflow="${{ github.workflow }}" --limit=100 --json databaseId --jq '.[].databaseId')
           count=0
